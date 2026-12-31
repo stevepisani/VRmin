@@ -10,8 +10,6 @@ import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
-import java.security.cert.CertificateFactory;
-import java.security.cert.X509Certificate;
 import javax.net.ssl.*;
 
 final class Peer extends Thread {
@@ -65,16 +63,6 @@ final class Peer extends Thread {
             token = Base64.decode(r.readLine(), Base64.NO_WRAP);
             if (token.length != 32 || r.readLine() != null) throw new IOException("Invalid pairing");
         }
-        X509Certificate cert = (X509Certificate)CertificateFactory.getInstance("X.509")
-                .generateCertificate(new ByteArrayInputStream(der));
-        cert.checkValidity();
-        KeyStore pins = KeyStore.getInstance(KeyStore.getDefaultType());
-        pins.load(null, null);
-        pins.setCertificateEntry("desk", cert);
-        TrustManagerFactory tm = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-        tm.init(pins);
-        SSLContext ctx = SSLContext.getInstance("TLS");
-        ctx.init(null, tm.getTrustManagers(), null);
         Network wifi = network(ip);
         try (Socket raw = new Socket()) {
             current = raw;
@@ -82,17 +70,8 @@ final class Peer extends Thread {
             wifi.bindSocket(raw);
             raw.setTcpNoDelay(true);
             raw.connect(new InetSocketAddress(ip, Wire.PORT), 4000);
-            try (SSLSocket tls = (SSLSocket)ctx.getSocketFactory()
-                    .createSocket(raw, ip.getHostAddress(), Wire.PORT, true)) {
-                tls.setEnabledProtocols(new String[]{"TLSv1.3"});
-                tls.setSoTimeout(6000);
-                tls.startHandshake();
-                if (!MessageDigest.isEqual(der, tls.getSession().getPeerCertificates()[0].getEncoded()))
-                    throw new SSLPeerUnverifiedException("Unexpected Mac certificate");
-                if (done) return;
-                // The only application bytes this client ever sends.
-                tls.getOutputStream().write(token);
-                tls.getOutputStream().flush();
+            if (done) return;
+            try (SSLSocket tls = Session.open(raw, der, token)) {
                 DataInputStream in = new DataInputStream(new BufferedInputStream(tls.getInputStream(), 65536));
                 boolean first = true;
                 while (!done) {

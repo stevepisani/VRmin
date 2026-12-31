@@ -3,9 +3,18 @@ set -euo pipefail
 cd "$(dirname "$0")"
 case "${1:-}" in
   1)
-    echo "Checking the code and building the Mac and Quest apps."
-    bash check.sh
-    python3 build.py install
+    if [[ -f ../TwoDesks-debug.apk && -f ../APK.sha256 ]]; then
+      echo "Checking the build artifact, then installing the isolated viewer."
+      ( cd .. && shasum -a 256 -c APK.sha256 )
+      python3 -B test_local.py
+      python3 build.py mac
+      python3 -B -c "from build import verify_quest; verify_quest()"
+      adb -d install -r ../TwoDesks-debug.apk
+    else
+      echo "Checking the code and building the Mac and Quest apps."
+      bash check.sh
+      python3 build.py install
+    fi
     ;;
   2)
     echo "Checking the code and building only the second Mac host."
