@@ -1,0 +1,35 @@
+plugins { id 'com.android.application' version '8.5.2' }
+
+// Keep stock VrActivity, Link, analytics, browser, permissions and native libraries out of this APK.
+def decoder = file('../../quest-app/app/src/main/java/org/questvrbridge/client/StreamDecoder.java')
+def generate = tasks.register('prepareLocalDecoder', Copy) {
+    from decoder
+    into layout.buildDirectory.dir('generated/decoder')
+    filteringCharset = 'UTF-8'
+    filter { line ->
+        line.replace('++pts * 16666', '++pts * 33333')
+            .replace('f.setInteger("low-latency", 1);',
+                     'f.setInteger("low-latency", 1); f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4194304);')
+    }
+}
+android {
+    namespace 'org.questvrbridge.client'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'org.questvrbridge.localview'
+        minSdk 29
+        targetSdk 34
+        versionCode 1
+        versionName '0.1'
+    }
+    sourceSets.main.java.srcDir layout.buildDirectory.dir('generated/decoder')
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+tasks.configureEach { t ->
+    if (t.name == 'preBuild' || (t.name.startsWith('compile') && t.name.endsWith('JavaWithJavac'))) {
+        t.dependsOn(generate)
+    }
+}

@@ -1,3 +1,9 @@
+# Two Desks
+
+Modified display-only target. [Based on VRmin by thevermin](https://github.com/thevermin/vrmin). Follow [the two-Mac setup](local-view/README.md) for the local viewer. The rest of this file describes the original project.
+
+---
+
 <div align="center">
 
 <img src="docs/media/title.jpg" alt="VRmin" width="720">

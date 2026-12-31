@@ -1,0 +1,59 @@
+name: Two Desks checks
+on:
+  push:
+    branches: [two-desks]
+    paths:
+      - 'local-view/**'
+      - '.github/workflows/two-desks.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            local-view
+            mac/renderer/main.swift
+            quest-app/app/src/main/java/org/questvrbridge/client/StreamDecoder.java
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: bash local-view/check.sh
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            local-view
+            mac/renderer/main.swift
+            quest-app/app/src/main/java/org/questvrbridge/client/StreamDecoder.java
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+          cache-disabled: true
+      - run: bash local-view/check.sh
+      - run: python3 local-view/build.py quest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: two-desks-debug
+          path: local-view/android/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
