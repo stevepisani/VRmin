@@ -61,17 +61,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p kit/Two-Desks
-          git archive HEAD LICENSE NOTICE.md README.md local-view mac/renderer/main.swift quest-app/app/src/main/java/org/questvrbridge/client/StreamDecoder.java | tar -x -C kit/Two-Desks
-          cp local-view/android/build/outputs/apk/debug/TwoDesks-debug.apk kit/Two-Desks/
-          cd kit/Two-Desks
+          mkdir -p kit/Two-Desks-Windows
+          git archive HEAD LICENSE NOTICE.md README.md local-view mac/renderer/main.swift quest-app/app/src/main/java/org/questvrbridge/client/StreamDecoder.java | tar -x -C kit/Two-Desks-Windows
+          cp local-view/android/build/outputs/apk/debug/TwoDesks-debug.apk kit/Two-Desks-Windows/
+          cd kit/Two-Desks-Windows
           sha256sum TwoDesks-debug.apk | tee APK.sha256
           echo "$GITHUB_SHA" > REVISION
           cd local-view
           python3 -B test_local.py
+          python3 -B test_windows.py
       - uses: actions/upload-artifact@v4
         with:
-          name: Two-Desks
+          name: Two-Desks-Windows
           path: kit/
           if-no-files-found: error
           retention-days: 30

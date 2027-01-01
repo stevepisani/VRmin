@@ -3,12 +3,10 @@ package org.questvrbridge.client;
 
 import android.content.Context;
 import android.net.*;
-import android.util.Base64;
 import android.view.Surface;
 
 import java.io.*;
 import java.net.*;
-import java.nio.charset.StandardCharsets;
 import java.security.*;
 import javax.net.ssl.*;
 
@@ -18,17 +16,19 @@ final class Peer extends Thread {
         void video(Peer owner, int width, int height);
     }
     private final Context context;
-    private final String slot;
+    private final int slot;
+    private final boolean single;
     private final UI ui;
     private final Surface surface;
     private final StreamDecoder decoder = new StreamDecoder(true);
     private volatile Socket current;
     private volatile boolean done;
 
-    Peer(Context c, String slot, Surface surface, UI ui) {
+    Peer(Context c, int slot, boolean single, Surface surface, UI ui) {
         super("desk-" + slot);
         this.context = c.getApplicationContext();
         this.slot = slot;
+        this.single = single;
         this.ui = ui;
         this.surface = surface;
     }
@@ -53,25 +53,26 @@ final class Peer extends Thread {
         throw new NoRouteToHostException();
     }
 
-    private void session() throws Exception {
-        Inet4Address ip;
-        byte[] token, der;
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(
-                context.openFileInput("desk" + slot), StandardCharsets.US_ASCII))) {
-            ip = Wire.address(r.readLine());
-            der = Base64.decode(r.readLine(), Base64.NO_WRAP);
-            token = Base64.decode(r.readLine(), Base64.NO_WRAP);
-            if (token.length != 32 || r.readLine() != null) throw new IOException("Invalid pairing");
+    static Config pairing(Context context, boolean single, int slot) throws IOException {
+        if (!single && context.getFileStreamPath("single").exists())
+            throw new IOException("Restart after pairing");
+        try (InputStream input = context.openFileInput(single ? "single" : "desk" + slot)) {
+            return Config.read(input, single);
         }
-        Network wifi = network(ip);
-        try (Socket raw = new Socket()) {
+    }
+
+    private void session() throws Exception {
+        try (Config config = pairing(context, single, slot); Socket raw = new Socket()) {
+            int index = single ? slot : 1;
+            int port = config.port(index);
+            Network wifi = network(config.ip);
             current = raw;
             if (done) return;
             wifi.bindSocket(raw);
             raw.setTcpNoDelay(true);
-            raw.connect(new InetSocketAddress(ip, Wire.PORT), 4000);
+            raw.connect(new InetSocketAddress(config.ip, port), 4000);
             if (done) return;
-            try (SSLSocket tls = Session.open(raw, der, token)) {
+            try (SSLSocket tls = Session.open(raw, config.der, config.token(index))) {
                 DataInputStream in = new DataInputStream(new BufferedInputStream(tls.getInputStream(), 65536));
                 boolean first = true;
                 while (!done) {
@@ -84,7 +85,6 @@ final class Peer extends Thread {
             }
         } finally {
             current = null;
-            java.util.Arrays.fill(token, (byte)0);
         }
     }
 
@@ -99,7 +99,7 @@ final class Peer extends Thread {
                 try {
                     session();
                 } catch (FileNotFoundException e) {
-                    status = "Pair Mac " + slot + " over USB";
+                    status = single ? "Re-pair windows over USB" : "Pair Mac " + slot + " over USB";
                 } catch (NoRouteToHostException e) {
                     status = "Connect to the same local Wi-Fi";
                 } catch (GeneralSecurityException | SSLException e) {

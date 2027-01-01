@@ -2,9 +2,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 python3 -B test_local.py
+python3 -B test_windows.py
 mkdir -p build/test
 src=android/src/main/java/org/questvrbridge/client
-javac -d build/test "$src/Wire.java" "$src/Session.java" WireTest.java SessionTest.java
+javac -d build/test "$src/Config.java" ConfigTest.java "$src/Wire.java" "$src/Session.java" WireTest.java SessionTest.java
 java -cp build/test org.questvrbridge.client.WireTest
+java -cp build/test org.questvrbridge.client.ConfigTest
 python3 -B test_sessions.py
-if [[ "$(uname -s)" == Darwin ]]; then python3 build.py mac; fi
+if [[ "$(uname -s)" == Darwin ]]; then
+  python3 build.py mac
+  build/capture --self-test
+fi

@@ -1,6 +1,6 @@
-# Two Desks
+# Two Desks · Windows
 
-Modified display-only target. [Based on VRmin by thevermin](https://github.com/thevermin/vrmin). Follow [the two-Mac setup](local-view/README.md) for the local viewer. The rest of this file describes the original project.
+Modified display-only target. [Based on VRmin by thevermin](https://github.com/thevermin/vrmin). Follow [the single-host setup](local-view/README.md) to float one to three Mac windows on Quest. The earlier two-host mode remains available. The rest of this file describes the original project.
 
 ---
 

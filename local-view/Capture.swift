@@ -11,42 +11,157 @@ func message(_ s: String) {
     FileHandle.standardError.write(Data((s + "\n").utf8))
 }
 
-final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
-    private let encoder = DeskEncoder(send: { packet in
-        guard packet.count <= 4_194_304 else {
-            message("Encoded frame exceeds limit")
-            exit(2)
-        }
-        var length = UInt32(packet.count).bigEndian
-        var frame = Data(bytes: &length, count: 4)
-        frame.append(packet)
-        do { try FileHandle.standardOutput.write(contentsOf: frame) }
-        catch { exit(0) }
-    }, bitrate: 12_000_000)
-    private let queue = DispatchQueue(label: "vrmin.local.frames")
-    private var capture: SCStream?
+private enum Request: Equatable {
+    case permission, list, display, window(CGWindowID, pid_t), selfTest
 
-    func begin() async throws {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let screen = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
-            message("No main display. Unlock this Mac and retry.")
-            exit(2)
+    init?(_ args: [String]) {
+        switch args {
+        case []: self = .display
+        case ["--permission"]: self = .permission
+        case ["--list"]: self = .list
+        case ["--self-test"]: self = .selfTest
+        default:
+            guard args.count == 3, args[0] == "--window",
+                  let id = CGWindowID(args[1]), id != kCGNullWindowID,
+                  let pid = pid_t(args[2]), pid > 0 else { return nil }
+            self = .window(id, pid)
         }
-        let filter = SCContentFilter(display: screen, excludingWindows: [])
+    }
+
+    func matches(_ id: CGWindowID, _ pid: pid_t, onScreen: Bool) -> Bool {
+        self == .window(id, pid) && onScreen
+    }
+}
+
+private struct Size: Equatable {
+    let width: Int
+    let height: Int
+
+    // Even YUV dimensions, bounded for three decoders. Scaling preserves the
+    // aspect ratio during a resize while the new dimensions settle.
+    init(_ w: Int, _ h: Int, window: Bool) {
+        let maxWidth = window ? 1600 : 1920
+        let maxHeight = window ? 1000 : 1200
+        let ratio = min(Double(maxWidth)/Double(w), Double(maxHeight)/Double(h))
+        width = max(64, min(maxWidth, Int(Double(w) * ratio) / 2 * 2))
+        height = max(64, min(maxHeight, Int(Double(h) * ratio) / 2 * 2))
+    }
+}
+
+private func eligible(_ window: SCWindow) -> Bool {
+    window.windowID != kCGNullWindowID && window.isOnScreen && window.windowLayer == 0 &&
+        window.frame.width >= 64 && window.frame.height >= 64 &&
+        (window.owningApplication?.processID ?? 0) > 0
+}
+
+private func windows() async throws -> [SCWindow] {
+    let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+    return content.windows.filter(eligible)
+}
+
+private func listWindows() async throws {
+    // This local-only command never starts a stream. Window titles are untrusted data.
+    let entries = try await windows().compactMap { (w: SCWindow) -> [String: Any]? in
+        guard let owner = w.owningApplication else { return nil }
+        return ["id": w.windowID, "pid": owner.processID, "app": owner.applicationName,
+                "title": w.title ?? "", "width": Int(w.frame.width),
+                "height": Int(w.frame.height), "onScreen": w.isOnScreen]
+    }
+    let json = try JSONSerialization.data(withJSONObject: entries)
+    try FileHandle.standardOutput.write(contentsOf: json)
+}
+
+private final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
+    private let queue = DispatchQueue(label: "twodesks.frames")
+    private var capture: SCStream?
+    private let encoder: DeskEncoder
+
+    init(window: Bool) {
+        let stdoutLock = NSLock()
+        encoder = DeskEncoder(send: { packet in
+            guard packet.count <= 4_194_304 else {
+                message("Encoded frame exceeds limit")
+                exit(2)
+            }
+            var length = UInt32(packet.count).bigEndian
+            var frame = Data(bytes: &length, count: 4)
+            frame.append(packet)
+            stdoutLock.lock()
+            defer { stdoutLock.unlock() }
+            do { try FileHandle.standardOutput.write(contentsOf: frame) }
+            catch { exit(0) }
+        }, bitrate: window ? 8_000_000 : 12_000_000)
+        super.init()
+    }
+
+    private func configuration(_ size: Size, window: Bool) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
-        let ratio = min(1920.0 / Double(screen.width), 1200.0 / Double(screen.height))
-        config.width = max(64, Int(Double(screen.width) * ratio) / 2 * 2)
-        config.height = max(64, Int(Double(screen.height) * ratio) / 2 * 2)
+        config.width = size.width
+        config.height = size.height
+        if window {
+            config.ignoreShadowsSingleWindow = true
+            config.includeChildWindows = false
+            config.scalesToFit = true
+            config.preservesAspectRatio = true
+        }
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         config.queueDepth = 3
         config.showsCursor = true
         config.capturesAudio = false
-        let stream = SCStream(filter: filter, configuration: config, delegate: self)
+        return config
+    }
+
+    private func start(_ filter: SCContentFilter, size: Size, window: Bool) async throws -> SCStream {
+        let stream = SCStream(filter: filter, configuration: configuration(size, window: window), delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-        self.capture = stream
+        capture = stream
         try await stream.startCapture()
-        message("Serving the main display at \(config.width) x \(config.height), up to 30 fps, including the cursor")
+        message("Serving \(window ? "one window" : "the main display") at \(size.width) x \(size.height), up to 30 fps with cursor")
+        return stream
+    }
+
+    func beginDesktop() async throws {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let screen = content.displays.first(where: { $0.displayID == CGMainDisplayID() }),
+              screen.width > 0, screen.height > 0 else {
+            message("No main display. Unlock this Mac and retry.")
+            exit(2)
+        }
+        let filter = SCContentFilter(display: screen, excludingWindows: [])
+        _ = try await start(filter, size: Size(screen.width, screen.height, window: false), window: false)
+    }
+
+    private func selected(_ request: Request) async throws -> SCWindow {
+        guard let match = try await windows().first(where: {
+            guard let owner = $0.owningApplication else { return false }
+            return request.matches($0.windowID, owner.processID, onScreen: $0.isOnScreen)
+        }) else {
+            message("Selected window is no longer available. Bring it on screen and select it again.")
+            exit(2)
+        }
+        return match
+    }
+
+    func beginWindow(_ request: Request) async throws {
+        let original = try await selected(request)
+        let filter = SCContentFilter(desktopIndependentWindow: original)
+        var current = Size(Int(original.frame.width), Int(original.frame.height), window: true)
+        let stream = try await start(filter, size: current, window: true)
+        var previous = current
+        // Never replace the original filter, even if another window has the same title.
+        // Stop on close, minimize or owner change. Reconfigure only after a stable resize.
+        while true {
+            try await Task.sleep(nanoseconds: 750_000_000)
+            let live = try await selected(request)
+            let next = Size(Int(live.frame.width), Int(live.frame.height), window: true)
+            if next != current, next == previous {
+                try await stream.updateConfiguration(configuration(next, window: true))
+                encoder.requestKey()
+                current = next
+            }
+            previous = next
+        }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -58,23 +173,65 @@ final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        message("Capture stopped: \(error.localizedDescription)")
+        message("Capture stopped (code \((error as NSError).code)).")
         exit(1)
     }
 }
 
+private func selfTest() {
+    precondition(Request([]) == .display)
+    for invalid in [["--window"], ["--window", "1"], ["--window", "0", "9"],
+                    ["--window", "7", "-1"], ["--window", "2", "3", "4"], ["--unknown"]] {
+        precondition(Request(invalid) == nil)
+    }
+    let request = Request(["--window", "12", "34"])!
+    precondition(request.matches(12, 34, onScreen: true))
+    precondition(!request.matches(12, 35, onScreen: true))
+    precondition(!request.matches(13, 34, onScreen: true))
+    precondition(!request.matches(12, 34, onScreen: false))
+    for (w, h) in [(1440, 900), (1067, 600), (480, 1080), (3840, 2160), (8192, 65)] {
+        let size = Size(w, h, window: true)
+        precondition((64...1600).contains(size.width) && (64...1000).contains(size.height))
+        precondition(size.width % 2 == 0 && size.height % 2 == 0)
+    }
+    message("Window selection and capture geometry checks passed")
+}
+
 @main
 struct Main {
-    static let display = Display()
+    private static var active: Display?
     static func main() {
+        guard let request = Request(Array(CommandLine.arguments.dropFirst())) else {
+            message("Usage: capture [--permission | --list | --window ID PID | --self-test]")
+            exit(2)
+        }
+        if request == .selfTest { selfTest(); return }
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
             message("Allow screen recording for the launching app, quit it and relaunch. No Accessibility override is needed.")
             exit(1)
         }
-        if CommandLine.arguments.contains("--permission") { return }
+        if request == .permission { return }
         Task {
-            do { try await display.begin() }
-            catch { message("Cannot capture: \(error.localizedDescription)"); exit(1) }
+            do {
+                switch request {
+                case .list:
+                    try await listWindows()
+                    exit(0)
+                case .window:
+                    let display = Display(window: true)
+                    active = display
+                    try await display.beginWindow(request)
+                case .display:
+                    let display = Display(window: false)
+                    active = display
+                    try await display.beginDesktop()
+                default:
+                    exit(2)
+                }
+            } catch {
+                message("Capture operation failed (code \((error as NSError).code)).")
+                exit(1)
+            }
         }
         dispatchMain()
     }

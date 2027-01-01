@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 case "${1:-}" in
-  1)
+  single|1)
     if [[ -f ../TwoDesks-debug.apk && -f ../APK.sha256 ]]; then
       echo "Checking the build artifact, then installing the isolated viewer."
       ( cd .. && shasum -a 256 -c APK.sha256 )
@@ -21,7 +21,11 @@ case "${1:-}" in
     python3 -B test_local.py
     python3 build.py mac
     ;;
-  *) echo "Usage: bash setup.sh 1 or bash setup.sh 2, with optional --ip 192.168.x.y"; exit 2 ;;
+  *) echo "Usage: bash setup.sh single [--ip 192.168.x.y] or use 1 or 2 for legacy desktop mode"; exit 2 ;;
 esac
+if [[ "$1" == single ]]; then
+  shift
+  exec python3 host.py single --pair "$@"
+fi
 python3 host.py pair "$@"
 exec python3 host.py serve

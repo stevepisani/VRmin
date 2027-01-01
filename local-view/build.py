@@ -13,7 +13,7 @@ OUT = HERE / "build"
 APK = HERE / "android/build/outputs/apk/debug/TwoDesks-debug.apk"
 CLIENT = ROOT / "quest-app/app/src/main/java/org/questvrbridge/client/StreamDecoder.java"
 RENDER = ROOT / "mac/renderer/main.swift"
-APP = "org.questvrbridge.localview"
+APP = "org.questvrbridge.twodesks.windows"
 
 
 def check_blob(path, expected):
