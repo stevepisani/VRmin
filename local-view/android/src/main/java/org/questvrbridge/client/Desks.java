@@ -90,8 +90,11 @@ public class Desks extends Activity {
             other.finishAndRemoveTask();
             return;
         }
+        // Horizon OS multi-panel activities require an adjacent, independent task.
         Intent open = new Intent(this, slot == 2 ? Second.class : Third.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT);
+                .addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT
+                        | Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
         // Keep the panel here until the OS actually starts its separate window.
         try { startActivity(open); }
         catch (RuntimeException e) {
@@ -128,6 +131,12 @@ public class Desks extends Activity {
         if (count == 0 || isFinishing()) return;
         int slot = detachedSlot();
         Desks previous = owners[slot];
+        // Multiple-task launches can race with a second tap or a restored task.
+        // Keep the existing visible decoder instead of opening a second stream.
+        if (slot != 0 && previous != null && previous != this && !previous.isFinishing()) {
+            finishAndRemoveTask();
+            return;
+        }
         owners[slot] = this;
         if (previous != null && previous != this) previous.refresh();
         if (slot != 0 && owners[0] != null) owners[0].refresh();

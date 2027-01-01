@@ -13,6 +13,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
 import host
@@ -27,6 +28,23 @@ SAMPLE = [
 
 
 class SelectionTests(unittest.TestCase):
+    def test_horizon_panels_are_independent_internal_activities(self):
+        src = Path("android/src/main")
+        android = "{http://schemas.android.com/apk/res/android}"
+        app = ET.parse(src / "AndroidManifest.xml").find("application")
+        self.assertEqual(app.get(android+"resizeableActivity"), "true")
+        activities = {a.get(android+"name"): a for a in app.findall("activity")}
+        java = src / "java/org/questvrbridge/client"
+        for slot, name in [(2, "Second"), (3, "Third")]:
+            panel = activities["." + name]
+            self.assertEqual(panel.get(android+"exported"), "false")
+            self.assertIsNone(panel.get(android+"documentLaunchMode"))
+            self.assertIn(f"return {slot};", (java / (name+".java")).read_text())
+        viewer = (java / "Desks.java").read_text()
+        launch = viewer.split("Intent open =", 1)[1].split(";", 1)[0]
+        for flag in ["LAUNCH_ADJACENT", "NEW_TASK", "MULTIPLE_TASK"]:
+            self.assertIn("Intent.FLAG_ACTIVITY_" + flag, launch)
+
     def test_selection_uses_window_and_process_ids_only(self):
         rows = candidates(json.dumps(SAMPLE))
         self.assertEqual(len(rows), 3)

@@ -11,12 +11,17 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <layout android:defaultWidth="1024dp" android:defaultHeight="700dp" />
         </activity>
         <activity android:name=".Second" android:label="Two Desks · 2"
-            android:exported="false" android:documentLaunchMode="intoExisting"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density" />
+            android:exported="false" android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density">
+            <layout android:defaultWidth="1024dp" android:defaultHeight="700dp" />
+        </activity>
         <activity android:name=".Third" android:label="Two Desks · 3"
-            android:exported="false" android:documentLaunchMode="intoExisting"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density" />
+            android:exported="false" android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density">
+            <layout android:defaultWidth="1024dp" android:defaultHeight="700dp" />
+        </activity>
     </application>
 </manifest>
