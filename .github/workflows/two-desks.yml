@@ -6,11 +6,17 @@ on:
       - 'local-view/**'
       - '.github/workflows/two-desks.yml'
   workflow_dispatch:
+    inputs:
+      macOS:
+        description: Apple silicon build runner
+        type: choice
+        options: [macos-15, macos-26]
+        default: macos-26
 permissions:
   contents: read
 jobs:
   mac:
-    runs-on: macos-26
+    runs-on: ${{ inputs.macOS == 'macos-26' && 'macos-26' || 'macos-15' }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -31,7 +37,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: bash local-view/check.sh
+      - name: Compile and test the source as packaged for the headset kit
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="$RUNNER_TEMP/Two Desks Windows"
+          mkdir -p "$target"
+          git archive HEAD LICENSE NOTICE.md README.md local-view mac/renderer/main.swift quest-app/app/src/main/java/org/questvrbridge/client/StreamDecoder.java | tar -x -C "$target"
+          cd "$target"
+          bash local-view/check.sh
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 15
