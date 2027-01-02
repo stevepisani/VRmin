@@ -9,6 +9,7 @@ import sys
 import unittest
 
 from host import BIN, read_frame
+from probe import probe
 
 class CapturePolicy(unittest.TestCase):
     def test_opt_in_video_only(self):
@@ -29,6 +30,22 @@ class CapturePolicy(unittest.TestCase):
                       "URLSession", "CGEvent", "NSPasteboard", "import Network", "print("]:
             self.assertNotIn(token, capture)
         self.assertIn("Mauricio León", Path("Plugview-LICENSE.txt").read_text())
+
+    def test_offline_probe(self):
+        # These feeders never open cameras. Verify concurrency, dimensions and early loss.
+        fake = """import os, struct, sys, time
+assert os.environ['TWODESKS_SLOT'] == sys.argv[1]
+packet = struct.pack('>IBBHHIB', 11, 7, 1, int(sys.argv[2]), 1080, 1, 0x65)
+while True:
+    sys.stdout.buffer.write(packet)
+    sys.stdout.buffer.flush()
+    time.sleep(.005)
+"""
+        commands = [[sys.executable, "-c", fake, str(i), "1920"] for i in (1, 2)]
+        self.assertTrue(probe(commands, 30, duration=0.35, warmup=3))
+        commands[1][-1] = "1280"
+        with self.assertRaises(RuntimeError):
+            probe(commands, 30, duration=0.35, warmup=3)
 
     @unittest.skipUnless(sys.platform == "darwin", "VideoToolbox requires macOS")
     def test_simultaneous_video_encoders(self):
