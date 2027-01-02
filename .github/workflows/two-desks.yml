@@ -41,7 +41,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          target="$RUNNER_TEMP/Two Desks Windows"
+          target="$RUNNER_TEMP/Two Desks Studio"
           mkdir -p "$target"
           git archive HEAD LICENSE NOTICE.md README.md local-view mac/renderer/main.swift quest-app/app/src/main/java/org/questvrbridge/client/StreamDecoder.java | tar -x -C "$target"
           cd "$target"
@@ -75,18 +75,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p kit/Two-Desks-Windows
-          git archive HEAD LICENSE NOTICE.md README.md local-view mac/renderer/main.swift quest-app/app/src/main/java/org/questvrbridge/client/StreamDecoder.java | tar -x -C kit/Two-Desks-Windows
-          cp local-view/android/build/outputs/apk/debug/TwoDesks-debug.apk kit/Two-Desks-Windows/
-          cd kit/Two-Desks-Windows
+          mkdir -p kit/Two-Desks-Studio
+          git archive HEAD LICENSE NOTICE.md README.md local-view mac/renderer/main.swift quest-app/app/src/main/java/org/questvrbridge/client/StreamDecoder.java | tar -x -C kit/Two-Desks-Studio
+          cp local-view/android/build/outputs/apk/debug/TwoDesks-debug.apk kit/Two-Desks-Studio/
+          cd kit/Two-Desks-Studio
           sha256sum TwoDesks-debug.apk | tee APK.sha256
           echo "$GITHUB_SHA" > REVISION
           cd local-view
           python3 -B test_local.py
           python3 -B test_windows.py
+          python3 -B test_mixed.py
+          python3 -B test_capture.py
       - uses: actions/upload-artifact@v4
         with:
-          name: Two-Desks-Windows
+          name: Two-Desks-Studio
           path: kit/
           if-no-files-found: error
           retention-days: 30

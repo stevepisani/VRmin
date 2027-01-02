@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,7 @@ import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
 import host
-from picker import candidates, parse_selection, Target, choose
+from picker import Card, candidates, parse_selection, Target, choose
 
 SAMPLE = [
     dict(id=12, pid=8, app="Google Chrome", title="Tab A", width=800, height=600, onScreen=True),
@@ -35,7 +36,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(app.get(android+"resizeableActivity"), "true")
         activities = {a.get(android+"name"): a for a in app.findall("activity")}
         java = src / "java/org/questvrbridge/client"
-        for slot, name in [(2, "Second"), (3, "Third")]:
+        for slot, name in [(2, "Second"), (3, "Third"), (4, "Fourth"), (5, "Fifth")]:
             panel = activities["." + name]
             self.assertEqual(panel.get(android+"exported"), "false")
             self.assertIsNone(panel.get(android+"documentLaunchMode"))
@@ -109,6 +110,13 @@ class SelectionTests(unittest.TestCase):
 class LiveTests(unittest.TestCase):
     """Exercise the real TLS listener and subprocess pipes with synthetic H.264 packets."""
     def test_three_streams_reject_cross_slot_and_survive_one_close(self):
+        self.check_streams(host.window_commands([Target(i,100+i) for i in range(1,4)]))
+
+    def test_two_cards_three_windows_are_independent(self):
+        items = [Card("1"*64), Target(2,102), Card("3"*64), Target(4,104), Target(5,105)]
+        self.check_streams(host.mixed_commands(items, 60, "hwhww"))
+
+    def check_streams(self, sources):
         with tempfile.TemporaryDirectory() as d, contextlib.ExitStack() as stack:
             folder = Path(d)
             cert, key = folder / "cert.pem", folder / "key.pem"
@@ -122,19 +130,25 @@ class LiveTests(unittest.TestCase):
             client.minimum_version = ssl.TLSVersion.TLSv1_3
             script = folder / "sender.py"
             script.write_text(textwrap.dedent("""
-                import sys, struct, time
-                assert sys.argv[1] == "--window"
-                slot = int(sys.argv[2])
-                assert int(sys.argv[3]) == 100 + slot
+                import os, sys, struct, time
+                if sys.argv[1] == "--hdmi":
+                    slot = int(sys.argv[2][0])
+                    assert sys.argv[2] == str(slot)*64 and sys.argv[3] == "60"
+                    size = (1920, 1080)
+                else:
+                    assert sys.argv[1] == "--window"
+                    slot = int(sys.argv[2])
+                    assert int(sys.argv[3]) == 100 + slot
+                    size = (1280, 720)
+                assert os.environ["TWODESKS_SLOT"] == str(slot)
                 for i in range(1 if slot == 1 else 500):
-                    payload = struct.pack(">BBHH",7,1,1280,720) + bytes([0,0,0,1,101,slot])
+                    payload = struct.pack(">BBHH",7,1,*size) + bytes([0,0,0,1,101,slot])
                     sys.stdout.buffer.write(struct.pack(">I",len(payload)) + payload)
                     sys.stdout.buffer.flush()
                     time.sleep(0.02)
             """))
-            tokens = [secrets.token_bytes(32) for _ in range(3)]
-            targets = [Target(i,100+i) for i in range(1,4)]
-            commands = [[sys.executable, str(script), *c[1:]] for c in host.window_commands(targets)]
+            tokens = [secrets.token_bytes(32) for _ in sources]
+            commands = [[sys.executable, str(script), *c[1:]] for c in sources]
             # Only the test fixture allows loopback and ephemeral ports.
             stack.enter_context(patch("host.addresses", return_value={"127.0.0.1": True}))
             stack.enter_context(patch("host.allowed", side_effect=lambda addr,_: addr == "127.0.0.1"))
@@ -156,13 +170,16 @@ class LiveTests(unittest.TestCase):
             peers = [connect(i,t) for i,t in enumerate(tokens)]
             streams = [stack.enter_context(p.makefile("rb")) for p in peers]
             for i, pipe in enumerate(streams):
-                self.assertEqual(host.read_frame(pipe)[-1], i+1)
+                frame = host.read_frame(pipe)
+                self.assertEqual(frame[-1], i+1)
+                size = (1920,1080) if sources[i][1] == "--hdmi" else (1280,720)
+                self.assertEqual(frame[6:10], struct.pack(">HH", *size))
             workers[0].join(3)
             self.assertFalse(workers[0].is_alive())
             self.assertEqual(streams[0].read(1), b"")
-            self.assertEqual(host.read_frame(streams[1])[-1], 2)
-            self.assertEqual(host.read_frame(streams[2])[-1], 3)
-            self.assertTrue(workers[1].is_alive() and workers[2].is_alive())
+            for i in range(1,len(workers)):
+                self.assertEqual(host.read_frame(streams[i])[-1], i+1)
+                self.assertTrue(workers[i].is_alive())
             # No reverse channel. Sending application bytes ends only this session.
             peers[1].sendall(b"ignored")
             # Closing without accepting reverse data may produce EOF or a TCP reset.

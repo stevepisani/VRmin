@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>org.questvrbridge.twodesks.studio.capture</string>
+  <key>CFBundleName</key><string>Two Desks Studio Capture</string>
+  <key>NSCameraUsageDescription</key><string>Read video from the USB Cam Link devices you choose for your local Quest panels.</string>
+</dict>
+</plist>

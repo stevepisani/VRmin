@@ -19,12 +19,14 @@ import sys
 import tempfile
 import threading
 import signal
-from picker import MAX_WINDOWS, choose
+from picker import (MAX_PANELS, MAX_WINDOWS, Card, Target, choose, mixed_layout,
+                    panel_order, validate_layout)
 from build import APP, OUT, build_mac, verify_quest
 
 PORT = 47621
-STATE = Path.home() / "Library/Application Support/TwoDesksWindows"
+STATE = Path.home() / "Library/Application Support/TwoDesksStudio"
 WINDOWS = STATE / "panels"
+MIXED = STATE / "mixed"
 DESKTOP = STATE / "desktop"
 PRIVATE = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 BIN = OUT / "capture"
@@ -67,12 +69,18 @@ def select_address(address):
     return address
 
 
-def pairing_record(ip, der, tokens, single):
+def pairing_record(ip, der, tokens, single, layout=None):
     if len(set(tokens)) != len(tokens) or any(len(t) != 32 for t in tokens):
         raise ValueError("Invalid pairing data")
-    if not (1 <= len(tokens) <= (MAX_WINDOWS if single else 1)):
+    if layout is not None:
+        if not single:
+            raise ValueError("Invalid pairing mode")
+        validate_layout(layout, len(tokens))
+        fields = [b"2", ip.encode(), str(len(tokens)).encode(), layout.encode("ascii")]
+    elif not (1 <= len(tokens) <= (MAX_WINDOWS if single else 1)):
         raise ValueError("Invalid panel count")
-    fields = [b"1", ip.encode(), str(len(tokens)).encode()] if single else [ip.encode()]
+    else:
+        fields = [b"1", ip.encode(), str(len(tokens)).encode()] if single else [ip.encode()]
     fields.extend(base64.b64encode(item) for item in (der, *tokens))
     return b"\n".join(fields) + b"\n"
 
@@ -89,11 +97,15 @@ def write_viewer(slot, record):
     sp.run(["adb", "-d", "shell", "-T", sh], input=record, check=True)
 
 
-def pair(slot, address, count=1):
+def pair(slot, address, count=1, *, layout=None):
+    if (slot == "mixed") != (layout is not None):
+        raise ValueError("Missing or unexpected HDMI layout")
+    if layout is not None:
+        validate_layout(layout, count)
     verify_quest()
     address = select_address(address)
-    single = slot == "single"
-    folder = WINDOWS if single else DESKTOP
+    single = slot in ("single", "mixed")
+    folder = MIXED if slot == "mixed" else WINDOWS if single else DESKTOP
     for d in (STATE, folder):
         d.mkdir(parents=True, exist_ok=True, mode=0o700)
         if d.is_symlink() or d.stat().st_uid != os.getuid():
@@ -106,13 +118,17 @@ def pair(slot, address, count=1):
                 "-sha256", "-subj", "/CN=TwoDesks", "-keyout", str(key), "-out", str(cert)], check=True)
         der = ssl.PEM_cert_to_DER_cert(cert.read_text())
         tokens = [secrets.token_bytes(32) for _ in range(count)]
-        record = pairing_record(address, der, tokens, single)
+        record = pairing_record(address, der, tokens, single, layout)
         (staging / "tokens").write_bytes(b"".join(tokens))
         (staging / "ip").write_text(address)
-        write_viewer(slot, record)
-        for name in ("key", "cert", "tokens", "ip"):
+        names = ["key", "cert", "tokens", "ip"]
+        if layout is not None:
+            (staging / "layout").write_text(layout, encoding="ascii")
+            names.append("layout")
+        write_viewer("single" if single else slot, record)
+        for name in names:
             os.replace(staging / name, folder / name)
-        print("USB pairing complete. Unplug USB and open Two Desks Windows on the headset.")
+        print("USB pairing complete. Unplug USB and open Two Desks · Studio on the headset.")
 
 
 def authenticate(stream, token):
@@ -149,13 +165,14 @@ def read_frame(pipe):
 
 
 class CaptureEnded(Exception):
-    """A window disappeared or capture failed. Do not auto-select a replacement."""
+    """A source disappeared or capture failed. Do not auto-select a replacement."""
 
 
-def send_video(stream, command, stop):
+def send_video(stream, command, stop, *, slot=1):
     # Each authenticated connection starts its own encoder with an IDR. No shell,
     # client file descriptor, input messages or titles reach the capture program.
-    with sp.Popen(command, stdin=sp.DEVNULL, stdout=sp.PIPE, close_fds=True, bufsize=0) as child:
+    with sp.Popen(command, stdin=sp.DEVNULL, stdout=sp.PIPE, close_fds=True, bufsize=0,
+                  env={**os.environ, "TWODESKS_SLOT": str(slot)}) as child:
         try:
             while not stop.is_set():
                 readable, _, _ = select.select([stream, child.stdout], [], [], 1)
@@ -185,7 +202,8 @@ def load_keys(folder):
     ip = select_address((folder / "ip").read_text().strip())
     raw = (folder / "tokens").read_bytes()
     tokens = [raw[i:i+32] for i in range(0, len(raw), 32)]
-    if not raw or len(raw) % 32 or len(set(tokens)) != len(tokens) or len(tokens) > MAX_WINDOWS:
+    limit = MAX_PANELS if folder == MIXED else MAX_WINDOWS if folder == WINDOWS else 1
+    if not raw or len(raw) % 32 or len(set(tokens)) != len(tokens) or len(tokens) > limit:
         sys.exit("Invalid credentials. Pair again.")
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -199,6 +217,7 @@ class Channel(threading.Thread):
         super().__init__(name=f"panel-{index+1}")
         self.ip, self.tls, self.token = ip, tls, token
         self.port = PORT + index
+        self.slot = index + 1
         self.command = command
         self.stop = threading.Event()
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -219,8 +238,13 @@ class Channel(threading.Thread):
         raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         with self.tls.wrap_socket(raw, server_side=True) as conn:
             if authenticate(conn, self.token) and not self.stop.is_set():
+                if self.command[1:2] == ["--hdmi"]:
+                    # Bound TCP backlog so the encoder can shed raw frames under congestion.
+                    # A stalled transfer tears down only this panel and reconnects at a keyframe.
+                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 128 * 1024)
+                    conn.settimeout(1.0)
                 print(f"{self.name} connected", flush=True)
-                send_video(conn, self.command, self.stop)
+                send_video(conn, self.command, self.stop, slot=self.slot)
 
     def run(self):
         with self.listener:
@@ -233,7 +257,7 @@ class Channel(threading.Thread):
                     with raw:
                         self.handle(raw, peer)
                 except CaptureEnded:
-                    print(f"{self.name} stopped. Check window or capture permission and reselect.", flush=True)
+                    print(f"{self.name} stopped. Check the source or permissions and reselect.", flush=True)
                     return
                 except OSError as err:
                     if not self.stop.is_set():
@@ -242,7 +266,7 @@ class Channel(threading.Thread):
 
 @contextlib.contextmanager
 def active_channels(ip, tls, tokens, commands):
-    if not 1 <= len(commands) <= len(tokens) <= MAX_WINDOWS:
+    if not 1 <= len(commands) <= len(tokens) <= MAX_PANELS:
         raise ValueError("Panel count does not match pairing")
     channels = []
     try:
@@ -263,26 +287,60 @@ def active_channels(ip, tls, tokens, commands):
 
 
 def window_commands(targets):
-    if not 1 <= len(targets) <= MAX_WINDOWS or len(set(targets)) != len(targets):
+    if (not 1 <= len(targets) <= MAX_WINDOWS or len(set(targets)) != len(targets)
+            or not all(isinstance(target, Target) for target in targets)):
         raise ValueError("Choose distinct windows")
     return [[str(BIN), *target.arguments()] for target in targets]
 
 
-def serve_windows(pair_now, address):
+def mixed_commands(targets, fps, layout):
+    if mixed_layout(targets) != layout:
+        raise ValueError("Sources must match the paired panel order")
+    return [[str(BIN), *(target.arguments(fps) if isinstance(target, Card) else target.arguments())]
+            for target in targets]
+
+
+def load_layout(count):
+    try:
+        layout = (MIXED / "layout").read_text(encoding="ascii")
+        validate_layout(layout, count)
+        return layout
+    except (OSError, ValueError):
+        sys.exit("Invalid panel order. Run python3 host.py mixed --pair again.")
+
+
+def serve_windows(pair_now, address, *, mixed=False, fps=60):
+    folder = MIXED if mixed else WINDOWS
+    limit = MAX_PANELS if mixed else MAX_WINDOWS
+    layout = None
     if not pair_now:
-        ip, tls, tokens = load_keys(WINDOWS)
+        ip, tls, tokens = load_keys(folder)
+        limit = len(tokens)
+        if mixed:
+            layout = load_layout(limit)
     while True:
-        limit = MAX_WINDOWS if pair_now else len(tokens)
-        targets = choose(BIN, limit)
+        targets = choose(BIN, limit, mixed=mixed, layout=layout)
         if not targets:
             return
+        if mixed:
+            if pair_now:
+                layout = mixed_layout(targets)
+            commands = mixed_commands(targets, fps, layout)
+        else:
+            commands = window_commands(targets)
         if pair_now:
-            pair("single", address, len(targets))
-            ip, tls, tokens = load_keys(WINDOWS)
+            pair("mixed" if mixed else "single", address, len(targets), layout=layout)
+            ip, tls, tokens = load_keys(folder)
+            limit = len(tokens)
             pair_now = False
-        with active_channels(ip, tls, tokens, window_commands(targets)):
-            print(f"Sharing {len(targets)} selected window(s) from this Mac. No remote input.", flush=True)
-            print("Keep each selected window on this Space. New tabs in it will also be visible.")
+        with active_channels(ip, tls, tokens, commands):
+            if mixed:
+                print(f"Panel order  {panel_order(layout)}. HDMI target {fps} fps. No remote input.", flush=True)
+                print("HDMI shares everything sent to each selected card. Stop before changing cables.")
+            else:
+                print(f"Sharing {len(targets)} selected window(s) from this Mac. No remote input.", flush=True)
+            if not mixed or "w" in layout:
+                print("Keep each selected window on this Space. New tabs in it will also be visible.")
             print("R + Return stops all panels and opens a fresh local picker. Q + Return stops sharing.")
             while True:
                 answer = input().lower().strip()
@@ -295,7 +353,7 @@ def serve_windows(pair_now, address):
 
 def main():
     os.umask(0o077)
-    print("Two Desks Windows | Modified build | Based on VRmin by thevermin | https://github.com/thevermin/vrmin")
+    print("Two Desks · Studio | Modified build | Based on VRmin by thevermin | https://github.com/thevermin/vrmin")
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="mode", required=True)
     pairing = sub.add_parser("pair", help="Legacy whole-display pairing on your own Macs")
@@ -304,12 +362,15 @@ def main():
     sub.add_parser("serve", help="Legacy whole-display streaming")
     sub.add_parser("revoke", help="Remove local keys for this build")
     single = sub.add_parser("single", help="Select individual windows on this Mac")
-    single.add_argument("--pair", action="store_true", help="Pair over USB before streaming")
-    single.add_argument("--ip", help="Private address on an active en interface when pairing")
+    mixed = sub.add_parser("mixed", help="Select one or two Cam Links and up to three Mac windows")
+    for mode in (single, mixed):
+        mode.add_argument("--pair", action="store_true", help="Pair over USB before streaming")
+        mode.add_argument("--ip", help="Private address on an active en interface when pairing")
+    mixed.add_argument("--fps", type=int, choices=(30, 60), default=60, help="Target HDMI fps (default 60)")
     args = parser.parse_args()
     if args.mode == "revoke":
-        for folder in (WINDOWS, DESKTOP):
-            for name in ("key", "cert", "tokens", "ip"):
+        for folder in (WINDOWS, MIXED, DESKTOP):
+            for name in ("key", "cert", "tokens", "ip", "layout"):
                 with contextlib.suppress(FileNotFoundError):
                     (folder / name).unlink()
         print("Local keys removed. Stop any running instance with Ctrl-C.")
@@ -319,14 +380,16 @@ def main():
     if args.mode == "pair":
         pair(args.slot, args.ip)
         return
+    if args.mode in ("single", "mixed") and args.ip and not args.pair:
+        parser.error("--ip requires --pair")
     if not BIN.exists():
         build_mac()
     sp.run([str(BIN), "--permission"], check=True)
-    if args.mode == "single":
-        if args.ip and not args.pair:
-            parser.error("--ip requires --pair")
+    if args.mode == "mixed":
+        serve_windows(args.pair, args.ip, mixed=True, fps=args.fps)
+    elif args.mode == "single":
         serve_windows(args.pair, args.ip)
-    else:
+    elif args.mode == "serve":
         ip, tls, tokens = load_keys(DESKTOP)
         print("Whole-display mode. Ctrl-C to stop.")
         with active_channels(ip, tls, tokens, [[str(BIN)]]) as channels:

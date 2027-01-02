@@ -12,15 +12,23 @@ func message(_ s: String) {
 }
 
 private enum Request: Equatable {
-    case permission, list, display, window(CGWindowID, pid_t), selfTest
+    case permission, list, display, window(CGWindowID, pid_t), selfTest, cards, hdmi(String, Int), codecTest
 
     init?(_ args: [String]) {
         switch args {
         case []: self = .display
         case ["--permission"]: self = .permission
         case ["--list"]: self = .list
+        case ["--cards"]: self = .cards
+        case ["--codec-test"]: self = .codecTest
         case ["--self-test"]: self = .selfTest
         default:
+            if args.count == 3, args[0] == "--hdmi",
+               args[1].utf8.count == 64, args[1].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+               ["30", "60"].contains(args[2]), let rate = Int(args[2]) {
+                self = .hdmi(args[1], rate)
+                return
+            }
             guard args.count == 3, args[0] == "--window",
                   let id = CGWindowID(args[1]), id != kCGNullWindowID,
                   let pid = pid_t(args[2]), pid > 0 else { return nil }
@@ -71,26 +79,29 @@ private func listWindows() async throws {
     try FileHandle.standardOutput.write(contentsOf: json)
 }
 
+// Keep binary stdout identical for both encoders. Each process serves one panel.
+private let stdoutLock = NSLock()
+func writePacket(_ packet: Data) {
+    guard (11...4_194_304).contains(packet.count) else {
+        message("Invalid encoded frame length")
+        exit(2)
+    }
+    var length = UInt32(packet.count).bigEndian
+    var frame = Data(bytes: &length, count: 4)
+    frame.append(packet)
+    stdoutLock.lock()
+    defer { stdoutLock.unlock() }
+    do { try FileHandle.standardOutput.write(contentsOf: frame) }
+    catch { exit(0) }
+}
+
 private final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
     private let queue = DispatchQueue(label: "twodesks.frames")
     private var capture: SCStream?
     private let encoder: DeskEncoder
 
     init(window: Bool) {
-        let stdoutLock = NSLock()
-        encoder = DeskEncoder(send: { packet in
-            guard packet.count <= 4_194_304 else {
-                message("Encoded frame exceeds limit")
-                exit(2)
-            }
-            var length = UInt32(packet.count).bigEndian
-            var frame = Data(bytes: &length, count: 4)
-            frame.append(packet)
-            stdoutLock.lock()
-            defer { stdoutLock.unlock() }
-            do { try FileHandle.standardOutput.write(contentsOf: frame) }
-            catch { exit(0) }
-        }, bitrate: window ? 8_000_000 : 12_000_000)
+        encoder = DeskEncoder(send: writePacket, bitrate: window ? 8_000_000 : 12_000_000)
         super.init()
     }
 
@@ -180,6 +191,14 @@ private final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
 
 private func selfTest() {
     precondition(Request([]) == .display)
+    let id = String(repeating: "a", count: 64)
+    precondition(Request(["--hdmi", id, "60"]) == .hdmi(id, 60))
+    for invalid in [["--hdmi"], ["--hdmi", id], ["--hdmi", "0", "30"], ["--hdmi", id, "120"],
+                    ["--hdmi", String(repeating: "z", count: 64), "60"], ["--cards", "1"]] {
+        precondition(Request(invalid) == nil)
+    }
+    precondition(Request(["--cards"]) == .cards)
+    CamLink.selfTest()
     for invalid in [["--window"], ["--window", "1"], ["--window", "0", "9"],
                     ["--window", "7", "-1"], ["--window", "2", "3", "4"], ["--unknown"]] {
         precondition(Request(invalid) == nil)
@@ -202,10 +221,16 @@ struct Main {
     private static var active: Display?
     static func main() {
         guard let request = Request(Array(CommandLine.arguments.dropFirst())) else {
-            message("Usage: capture [--permission | --list | --window ID PID | --self-test]")
+            message("Usage: capture [--permission | --list | --window ID PID | --cards | --hdmi ID 30|60 | --self-test]")
             exit(2)
         }
         if request == .selfTest { selfTest(); return }
+        if request == .codecTest { HDMIEncoder.synthetic(); return }
+        if request == .cards { CamLink.list(); dispatchMain() }
+        if case let .hdmi(id, fps) = request {
+            CamLink.run(id: id, fps: fps)
+            dispatchMain()
+        }
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
             message("Allow screen recording for the launching app, quit it and relaunch. No Accessibility override is needed.")
             exit(1)

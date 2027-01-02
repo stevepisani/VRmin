@@ -13,7 +13,7 @@ OUT = HERE / "build"
 APK = HERE / "android/build/outputs/apk/debug/TwoDesks-debug.apk"
 CLIENT = ROOT / "quest-app/app/src/main/java/org/questvrbridge/client/StreamDecoder.java"
 RENDER = ROOT / "mac/renderer/main.swift"
-APP = "org.questvrbridge.twodesks.windows"
+APP = "org.questvrbridge.twodesks.studio"
 
 
 def check_blob(path, expected):
@@ -47,7 +47,9 @@ def build_mac():
     codec.write_text(extract())
     sp.run(["xcrun", "swiftc", "-parse-as-library", "-swift-version", "5", "-O",
             "-target", "arm64-apple-macos14.2", str(codec), str(HERE / "Capture.swift"),
-            "-o", str(OUT / "capture")], check=True)
+            str(HERE / "CamLink.swift"), str(HERE / "HDMIEncoder.swift"),
+            "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
+            "-Xlinker", str(HERE / "CaptureInfo.plist"), "-o", str(OUT / "capture")], check=True)
 
 
 def build_quest():

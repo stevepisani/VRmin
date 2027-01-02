@@ -12,7 +12,9 @@ import java.io.IOException;
 public class Desks extends Activity {
     // Only STARTED activities own streams. A change of focus must not stop another visible task.
     // Index zero owns the main panel. All ownership transitions run on the UI thread.
-    private static final Desks[] owners = new Desks[Config.MAX_WINDOWS + 1];
+    private static final Desks[] owners = new Desks[Config.MAX_SOURCES + 1];
+    private static final boolean[] paused = new boolean[owners.length];
+    private final boolean[] hdmi = new boolean[owners.length];
     private final Panel[] panes = new Panel[owners.length];
     private final Button[] buttons = new Button[owners.length];
     private int count;
@@ -24,7 +26,9 @@ public class Desks extends Activity {
     // A fixed, non-exported activity per detached slot prevents arbitrary slot selection via intents.
     int detachedSlot() { return 0; }
 
-    private String name(int index) { return (single ? "Window " : "Mac ") + index; }
+    private String name(int index) {
+        return (hdmi[index] ? "HDMI " : single ? "Window " : "Mac ") + index;
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -33,8 +37,9 @@ public class Desks extends Activity {
         if (single) {
             try (Config config = Peer.pairing(this, true, 1)) {
                 count = config.count();
+                for (int i = 1; i <= count; i++) hdmi[i] = config.hdmi(i);
             } catch (IOException e) {
-                setContentView(label("Invalid pairing. Pair windows again over USB.", 16));
+                setContentView(label("Invalid pairing. Pair sources again over USB.", 16));
                 return;
             }
         } else {
@@ -52,7 +57,7 @@ public class Desks extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         String heading = detached != 0 ? name(detached) : (single ? "Single host" : "Two Desks");
-        bar.addView(label(heading + "  /  View only", 15), new LinearLayout.LayoutParams(0,-2,1));
+        bar.addView(label(heading + "  /  View only", 15));
         if (detached == 0) {
             for (int i = 2; i <= count; i++) {
                 final int slot = i;
@@ -62,14 +67,16 @@ public class Desks extends Activity {
         } else {
             action(bar, this::finishAndRemoveTask).setText("Rejoin");
         }
-        root.addView(bar, new LinearLayout.LayoutParams(-1,-2));
-        LinearLayout panels = new LinearLayout(this);
+        HorizontalScrollView actions = new HorizontalScrollView(this);
+        actions.addView(bar);
+        root.addView(actions, new LinearLayout.LayoutParams(-1,-2));
+        PanelGrid panels = new PanelGrid();
         panels.setBackgroundColor(Color.BLACK);
         root.addView(panels, new LinearLayout.LayoutParams(-1,0,1));
         for (int i = 1; i <= count; i++) {
             if (detached != 0 && detached != i) continue;
             panes[i] = new Panel(i);
-            panels.addView(panes[i], new LinearLayout.LayoutParams(0,-1,1));
+            panels.addView(panes[i]);
         }
         root.addView(label(CREDIT, 11), new LinearLayout.LayoutParams(-1,-2));
         setContentView(root);
@@ -91,14 +98,22 @@ public class Desks extends Activity {
             return;
         }
         // Horizon OS multi-panel activities require an adjacent, independent task.
-        Intent open = new Intent(this, slot == 2 ? Second.class : Third.class)
+        Class<? extends Desks> target;
+        switch (slot) {
+            case 2: target = Second.class; break;
+            case 3: target = Third.class; break;
+            case 4: target = Fourth.class; break;
+            case 5: target = Fifth.class; break;
+            default: return;
+        }
+        Intent open = new Intent(this, target)
                 .addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT
                         | Intent.FLAG_ACTIVITY_NEW_TASK
                         | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
         // Keep the panel here until the OS actually starts its separate window.
         try { startActivity(open); }
         catch (RuntimeException e) {
-            Toast.makeText(this, "Separate windows unavailable. Use side by side.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Separate windows unavailable. Use the tiled view.", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -154,6 +169,53 @@ public class Desks extends Activity {
     @Override protected void onStop() { release(); super.onStop(); }
     @Override protected void onDestroy() { release(); super.onDestroy(); }
 
+    // Reflow visible panels without reparenting a SurfaceView or restarting its decoder.
+    private final class PanelGrid extends ViewGroup {
+        int visible, columns, tileWidth, tileHeight;
+        PanelGrid() { super(Desks.this); }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = MeasureSpec.getSize(widthSpec), height = MeasureSpec.getSize(heightSpec);
+            setMeasuredDimension(width, height);
+            visible = 0;
+            for (int i = 0; i < getChildCount(); i++)
+                if (getChildAt(i).getVisibility() != GONE) visible++;
+            if (visible == 0) return;
+            // Choose the grid with the largest 16:9 source preview in each tile.
+            int best = -1;
+            for (int cols = 1; cols <= visible; cols++) {
+                int rows = (visible + cols - 1) / cols;
+                int score = Math.min(width / cols * 9, height / rows * 16);
+                if (score > best) {
+                    best = score;
+                    columns = cols;
+                    tileWidth = width / cols;
+                    tileHeight = height / rows;
+                }
+            }
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() != GONE)
+                    child.measure(MeasureSpec.makeMeasureSpec(tileWidth, MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(tileHeight, MeasureSpec.EXACTLY));
+            }
+        }
+
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int index = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) continue;
+                int row = index / columns;
+                int inRow = Math.min(columns, visible - row * columns);
+                int x = (getWidth() - tileWidth * inRow) / 2 + (index % columns) * tileWidth;
+                int y = tileHeight * row;
+                child.layout(x, y, x + tileWidth, y + tileHeight);
+                index++;
+            }
+        }
+    }
+
     private final class Panel extends FrameLayout implements SurfaceHolder.Callback, Peer.UI {
         final SurfaceView display;
         final TextView badge, cover;
@@ -169,22 +231,31 @@ public class Desks extends Activity {
             display.setSecure(true);
             addView(display, new LayoutParams(-1,-1,Gravity.CENTER));
             display.getHolder().addCallback(this);
-            badge = label(name(slot), 12);
-            badge.setBackgroundColor(DARK);
-            addView(badge, new LayoutParams(-2,-2,Gravity.TOP | Gravity.START));
             cover = label(name(slot) + "\nConnecting", 16);
             cover.setBackgroundColor(DARK);
             addView(cover, new LayoutParams(-1,-1));
+            badge = label("", 12);
+            badge.setBackgroundColor(DARK);
+            badge.setOnClickListener(v -> {
+                paused[slot] = !paused[slot];
+                enabled(active);
+            });
+            addView(badge, new LayoutParams(-2,-2,Gravity.TOP | Gravity.START));
         }
-        void enabled(boolean value) { active = value; if (value) startFeed(); else stopFeed(); }
+        void enabled(boolean value) {
+            active = value;
+            badge.setText(name(slot) + (paused[slot] ? " · Resume" : " · Pause"));
+            if (value && !paused[slot]) startFeed(); else stopFeed();
+        }
         void startFeed() {
-            if (!active || !ready || peer != null) return;
-            peer = new Peer(Desks.this, slot, single, display.getHolder().getSurface(), this);
+            if (!active || paused[slot] || !ready || peer != null) return;
+            cover.setText(name(slot) + "\nConnecting");
+            peer = new Peer(Desks.this, slot, single, hdmi[slot], display.getHolder().getSurface(), this);
             peer.start();
         }
         void stopFeed() {
             if (peer != null) { peer.cancel(); peer = null; }
-            cover.setText(name(slot) + "\nConnecting");
+            cover.setText(name(slot) + (paused[slot] ? "\nPaused" : "\nConnecting"));
             cover.setVisibility(VISIBLE);
         }
         public void surfaceCreated(SurfaceHolder h) { ready = true; startFeed(); }

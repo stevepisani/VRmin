@@ -4,6 +4,7 @@ package org.questvrbridge.client;
 import android.content.Context;
 import android.net.*;
 import android.view.Surface;
+import android.os.SystemClock;
 
 import java.io.*;
 import java.net.*;
@@ -20,15 +21,19 @@ final class Peer extends Thread {
     private final boolean single;
     private final UI ui;
     private final Surface surface;
-    private final StreamDecoder decoder = new StreamDecoder(true);
+    private final StreamDecoder decoder;
+    private final boolean hdmi;
+    private static final class DecoderUnavailable extends IOException {}
     private volatile Socket current;
     private volatile boolean done;
 
-    Peer(Context c, int slot, boolean single, Surface surface, UI ui) {
+    Peer(Context c, int slot, boolean single, boolean hdmi, Surface surface, UI ui) {
         super("desk-" + slot);
         this.context = c.getApplicationContext();
         this.slot = slot;
         this.single = single;
+        this.hdmi = hdmi;
+        this.decoder = new StreamDecoder(!hdmi);
         this.ui = ui;
         this.surface = surface;
     }
@@ -65,6 +70,7 @@ final class Peer extends Thread {
         try (Config config = pairing(context, single, slot); Socket raw = new Socket()) {
             int index = single ? slot : 1;
             int port = config.port(index);
+            if (hdmi != config.hdmi(index)) throw new IOException("Pairing changed");
             Network wifi = network(config.ip);
             current = raw;
             if (done) return;
@@ -75,12 +81,20 @@ final class Peer extends Thread {
             try (SSLSocket tls = Session.open(raw, config.der, config.token(index))) {
                 DataInputStream in = new DataInputStream(new BufferedInputStream(tls.getInputStream(), 65536));
                 boolean first = true;
+                long waitingSince = 0;
                 while (!done) {
                     Wire.Frame frame = new Wire.Frame(in);
-                    if (frame.body == null) continue;
-                    if (first && !frame.key) continue;
-                    first = false;
-                    decoder.feed(frame.body, 0, frame.body.length, frame.key, frame.width, frame.height);
+                    long now = SystemClock.elapsedRealtime();
+                    if (waitingSince != 0 && decoder.lastRenderedMs >= waitingSince) waitingSince = 0;
+                    if (frame.body != null && (!first || frame.key)) {
+                        first = false;
+                        if (waitingSince == 0) waitingSince = now;
+                        decoder.feed(frame.body, 0, frame.body.length, frame.key, frame.width, frame.height);
+                        if (!decoder.configured()) throw new DecoderUnavailable();
+                    }
+                    // A static window can send only keepalives. Start the watchdog on video.
+                    if (waitingSince != 0 && now - waitingSince >= 5000)
+                        throw new DecoderUnavailable();
                 }
             }
         } finally {
@@ -98,8 +112,10 @@ final class Peer extends Thread {
                 String status = "Host unavailable · retrying";
                 try {
                     session();
+                } catch (DecoderUnavailable e) {
+                    status = "Decoder busy · retrying\nPause another feed to free resources";
                 } catch (FileNotFoundException e) {
-                    status = single ? "Re-pair windows over USB" : "Pair Mac " + slot + " over USB";
+                    status = single ? "Re-pair sources over USB" : "Pair Mac " + slot + " over USB";
                 } catch (NoRouteToHostException e) {
                     status = "Connect to the same local Wi-Fi";
                 } catch (GeneralSecurityException | SSLException e) {

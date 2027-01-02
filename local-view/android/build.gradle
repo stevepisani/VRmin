@@ -7,18 +7,28 @@ def generate = tasks.register('prepareLocalDecoder', Copy) {
     into layout.buildDirectory.dir('generated/decoder')
     filteringCharset = 'UTF-8'
     filter { line ->
+        if (line.trim() == 'private MediaCodec codec;') {
+            return line + """
+    volatile long lastRenderedMs;
+    boolean configured() { synchronized (lock) { return codec != null; } }"""
+        }
         // A size callback during codec setup would uncover the previous frame too early.
         // Report dimensions only once this codec has actually presented its first frame.
         if (line.trim() == 'if (host != null) host.onSize(w, h);') {
             return '''final java.util.concurrent.atomic.AtomicBoolean first = new java.util.concurrent.atomic.AtomicBoolean(true);
+                    lastRenderedMs = 0;
                     codec.setOnFrameRenderedListener((rendered, time, nano) -> {
-                        if (!first.getAndSet(false)) return;
                         synchronized (lock) {
-                            if (codec == rendered && host != null) host.onSize(w, h);
+                            if (codec != rendered || host == null) return;
+                            lastRenderedMs = android.os.SystemClock.elapsedRealtime();
+                            if (first.getAndSet(false)) host.onSize(w, h);
                         }
                     }, new android.os.Handler(android.os.Looper.getMainLooper()));'''
         }
-        line.replace('++pts * 16666', '++pts * 33333')
+        // HDMI uses the 60 Hz path. Prefer the latest decoded frame on both paths.
+        line.replace('++pts * 16666', '++pts * (secondary ? 33333 : 16666)')
+            .replace('secondary ? 30 : 120', 'secondary ? 30 : 60')
+            .replace('if (secondary) for(int n=', 'for(int n=')
             .replace('f.setInteger("low-latency", 1);',
                      'f.setInteger("low-latency", 1); f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4194304);')
     }
@@ -27,11 +37,11 @@ android {
     namespace 'org.questvrbridge.client'
     compileSdk 34
     defaultConfig {
-        applicationId 'org.questvrbridge.twodesks.windows'
+        applicationId 'org.questvrbridge.twodesks.studio'
         minSdk 29
         targetSdk 34
-        versionCode 2
-        versionName '0.2'
+        versionCode 3
+        versionName '0.3'
     }
     sourceSets.main.java.srcDir layout.buildDirectory.dir('generated/decoder')
     compileOptions {

@@ -9,18 +9,24 @@ import java.util.Base64;
 
 /** USB pairing records. A malformed single-host file must never select an old desktop. */
 final class Config implements AutoCloseable {
-    static final int MAX_WINDOWS = 3;
+    static final int MAX_SOURCES = 5;
+    private final String kinds;
     final Inet4Address ip;
     final byte[] der;
     private final byte[][] tokens;
 
-    private Config(Inet4Address ip, byte[] der, byte[][] tokens) {
+    private Config(Inet4Address ip, byte[] der, byte[][] tokens, String kinds) {
+        this.kinds = kinds;
         this.ip = ip;
         this.der = der;
         this.tokens = tokens;
     }
 
     int count() { return tokens.length; }
+
+    boolean hdmi(int slot) {
+        return kinds.charAt(slot - 1) == 'h';
+    }
 
     // A legacy record contains exactly one endpoint, even for the second computer.
     int port(int slot) throws IOException {
@@ -60,11 +66,24 @@ final class Config implements AutoCloseable {
             if (lines[end-1].isEmpty()) --end;
             int count = 1;
             int cert = 1;
+            String kinds = "m"; // A two-Mac record describes just one desktop.
             if (single) {
-                if (end < 5 || !"1".equals(lines[0]) || !lines[2].matches("[1-3]"))
-                    throw new IOException("Unknown single-host format");
+                if (end < 5 || !lines[2].matches("[1-5]"))
+                    throw new IOException("Invalid source count");
                 count = Integer.parseInt(lines[2]);
-                cert = 3;
+                if ("1".equals(lines[0]) && count <= 3) {
+                    kinds = "www".substring(0, count);
+                    cert = 3;
+                } else if ("2".equals(lines[0])) {
+                    kinds = lines[3];
+                    if (kinds.length() != count || !kinds.matches("[wh]+"))
+                        throw new IOException("Invalid source map");
+                    int cards = 0;
+                    for (int i = 0; i < count; i++) if (kinds.charAt(i) == 'h') cards++;
+                    if (cards == 0 || cards > 2 || count - cards > 3)
+                        throw new IOException("Source limits exceeded");
+                    cert = 4;
+                } else throw new IOException("Unknown single-host format");
             }
             if (end != cert + 1 + count) throw new IOException("Wrong credential count");
             Inet4Address ip = Wire.address(lines[single ? 1 : 0]);
@@ -77,7 +96,7 @@ final class Config implements AutoCloseable {
                     if (Arrays.equals(tokens[j], tokens[i])) throw new IOException("Duplicate credential");
                 }
             }
-            return new Config(ip, der, tokens);
+            return new Config(ip, der, tokens, kinds);
         } finally {
             Arrays.fill(buf, (byte)0);
         }

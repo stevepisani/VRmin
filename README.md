@@ -1,6 +1,6 @@
-# Two Desks · Windows
+# Two Desks · Studio
 
-Modified display-only target. [Based on VRmin by thevermin](https://github.com/thevermin/vrmin). Follow [the single-host setup](local-view/README.md) to float one to three Mac windows on Quest. The earlier two-host mode remains available. The rest of this file describes the original project.
+Modified display-only target. [Based on VRmin by thevermin](https://github.com/thevermin/vrmin). Follow [the single-host setup](local-view/README.md) to view up to two USB Cam Link 4K inputs and three Mac windows on Quest. The earlier two-host mode remains available. The rest of this file describes the original project.
 
 ---
 
