@@ -169,7 +169,6 @@ final class CamLink: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
                                              object: session, queue: nil) { _ in stopHDMI("Capture session failed.") })
 
         session.beginConfiguration()
-        if session.canSetSessionPreset(.inputPriority) { session.sessionPreset = .inputPriority }
         guard session.canAddInput(input) else { stopHDMI("Selected HDMI input is unavailable.") }
         session.addInput(input)
         video.alwaysDiscardsLateVideoFrames = true
